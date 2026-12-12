@@ -1002,8 +1002,17 @@ button,a,.pc-key,.pbtn,.s-btn,.gcard,.hcard,.src-filter-btn,.sb-item,
 (function(){
   // ── Keys: hardcoded test key + jsDelivr-backed keys ──
   // Served via jsDelivr (cdn.jsdelivr.net first, then mirrors) from
-  // groffstock/N3ptune-v2@main/keys.json - a list of 6-digit passcodes.
-  const REPO = 'groffstock/N3ptune-v2';
+  // <REPO>@main/keys.json - a list of 6-digit passcodes.
+  // The repo was renamed groffstock/N3ptune-v2 -> groffstock/learnme2 on 2026-12-12.
+  // The ACCOUNT did not change, so groffstock/ugs-assets (UGS, 2,682 games) is untouched.
+  const REPO = 'groffstock/learnme2';
+  // keys.json is read from these IN ORDER, and the FIRST repo that answers wins.
+  // Measured on 2026-12-12, after a successful purge so it is not a cached negative:
+  // keys.json is NOT in the new repo (404 on all four mirrors tried) and IS still in the
+  // old one (serving ["683422"]). Pointing the gate at the new repo alone would therefore
+  // reject EVERY key immediately. Copy keys.json into groffstock/learnme2 and the old
+  // entry becomes dead weight that can be deleted from this list; leave it until then.
+  const KEY_REPOS = ['groffstock/learnme2', 'groffstock/N3ptune-v2'];
   const HARDCODED = {};
   const _keyFetch = window.fetch.bind(window); // save before main script patches fetch
 
@@ -1028,7 +1037,10 @@ button,a,.pc-key,.pbtn,.s-btn,.gcard,.hcard,.src-filter-btn,.sb-item,
 
   // ── Silent jsDelivr cache purge on load ──
   (async function purgeCache(){
-    const purgeUrl = `https://purge.jsdelivr.net/gh/${REPO}@main/keys.json`;
+    // Purge keys.json wherever it actually lives (see KEY_REPOS): purging only the new
+    // repo would report a permanent failure while the file is still in the old one.
+    const purgeUrls = ['groffstock/learnme2', 'groffstock/N3ptune-v2']
+      .map(r => `https://purge.jsdelivr.net/gh/${r}@main/keys.json`);
     const toast = document.createElement('div');
     toast.style.cssText = `
       position:fixed;bottom:20px;right:20px;z-index:999999;
@@ -1049,18 +1061,17 @@ button,a,.pc-key,.pbtn,.s-btn,.gcard,.hcard,.src-filter-btn,.sb-item,
       setTimeout(()=>{ toast.style.opacity = '0'; }, duration);
     }
 
-    try {
-      const res = await fetch(purgeUrl);
-      const data = await res.json();
-      if(data.status === 'finished'){
-        showToast('✅ Cache Purged!', '#4ade80', 3000);
-      } else {
-        const reason = data.description || data.status || 'Unknown reason';
-        showToast(`⚠️ Cache Purge Failed.<br><span style="color:#f87171;font-weight:600">Reason: ${reason}</span>`, '#fcd34d', 5000);
-      }
-    } catch(e) {
-      showToast(`❌ Cache Purge Failed.<br><span style="color:#f87171;font-weight:600">Reason: ${e.message}</span>`, '#fcd34d', 5000);
+    let done = false, why = 'Unknown reason';
+    for (const u of purgeUrls){
+      try {
+        const res = await fetch(u);
+        const data = await res.json();
+        if (data.status === 'finished'){ done = true; break; }
+        why = data.description || data.status || why;
+      } catch(e) { why = e.message || why; }
     }
+    if (done) showToast('✅ Cache Purged!', '#4ade80', 3000);
+    else showToast(`⚠️ Cache Purge Failed.<br><span style="color:#f87171;font-weight:600">Reason: ${why}</span>`, '#fcd34d', 5000);
   })();
 
   async function fetchGitHubKeys() {
@@ -1083,13 +1094,13 @@ button,a,.pc-key,.pbtn,.s-btn,.gcard,.hcard,.src-filter-btn,.sb-item,
     // Unioning means a key valid on ANY reachable mirror unlocks, and rotated-out
     // keys keep working until every edge expires. Returns null ONLY if every mirror
     // is unreachable (so callers can tell "can't verify" from "wrong key").
-    async function grab(list, timeout) {
+    async function grab(list, timeout, repo) {
       const results = await Promise.all(list.map(async m => {
         try {
           // staticdelivr uses /branch/ instead of @branch
           const kPath = m === 'cdn.staticdelivr.com'
-            ? `https://${m}/gh/${REPO}/main/keys.json`
-            : `https://${m}/gh/${REPO}@main/keys.json`;
+            ? `https://${m}/gh/${repo}/main/keys.json`
+            : `https://${m}/gh/${repo}@main/keys.json`;
           const r = await _keyFetch(kPath + '?t=' + Date.now(), { signal: AbortSignal.timeout(timeout) });
           if (!r.ok) return null;
           return await r.json();
@@ -1097,8 +1108,18 @@ button,a,.pc-key,.pbtn,.s-btn,.gcard,.hcard,.src-filter-btn,.sb-item,
       }));
       return results.filter(Boolean);
     }
-    let ok = await grab(primary, 6000);
-    if (!ok.length) ok = await grab(extra, 8000);  // every jsDelivr mirror blocked - try the extras
+    // jsDelivr mirrors first for each repo in turn, then the extras for each repo. A 404
+    // and an unreachable host both come back as nothing, so the same emptiness test covers
+    // "the file is not in that repo" and "that mirror is down".
+    let ok = [];
+    for (const repo of KEY_REPOS){
+      ok = await grab(primary, 6000, repo);
+      if (ok.length) break;
+    }
+    if (!ok.length) for (const repo of KEY_REPOS){   // every jsDelivr mirror blocked
+      ok = await grab(extra, 8000, repo);
+      if (ok.length) break;
+    }
     if (!ok.length) return null;                   // every mirror unreachable
     const set = new Set();
     ok.forEach(j => { (Array.isArray(j) ? j : Object.keys(j)).forEach(k => set.add(String(k))); });
@@ -6593,7 +6614,7 @@ async function clearLocalGames(){
 //  NOTE this only works on an origin that HAS storage. The SVG launcher runs from an
 //  opaque origin where localStorage throws, so it can never keep a local copy; the
 //  bookmarklet and a served copy (N3ptune.bat) both can.
-const SHELL_PATH = 'gh/groffstock/N3ptune-v2@main/n3ptune-v2.html';
+const SHELL_PATH = 'gh/groffstock/learnme2@main/n3ptune-v2.html';
 const SHELL_KEY = 'n3_shell', SHELL_AT = 'n3_shell_at';
 const SHELL_REC = '__shell';    // its row in the SAME IndexedDB store the games use
 const SHELL_TTL = 86400000;     // refresh at most once a day
