@@ -378,7 +378,7 @@ body{
 
 /* ── GAMES PAGE ── */
 .games-page{overflow:hidden}
-/* ═══ CLOUD GAMING (embedded CloudMoon portal, re-themed) ═══ */
+/* ═══ CLOUD GAMING (CloudMoon bypass portal, re-themed) ═══ */
 .cloud-page{overflow:hidden;padding:0}
 .cloud-wrap{position:absolute;inset:0;background:var(--bg)}
 #cloudFrame{position:absolute;inset:0;width:100%;height:100%;border:none;display:block;background:var(--bg)}
@@ -1447,7 +1447,7 @@ button,a,.pc-key,.pbtn,.s-btn,.gcard,.hcard,.src-filter-btn,.sb-item,
     </div>
   </div>
 
-  <!-- CLOUD GAMING PAGE (embedded CloudMoon real site) -->
+  <!-- CLOUD GAMING PAGE (embedded CloudMoon bypass portal) -->
   <div class="page cloud-page" id="page-cloud">
     <div class="cloud-wrap" id="cloud-wrap">
       <div class="cloud-state" id="cloud-state">
@@ -5851,89 +5851,37 @@ function loadData() {
 }
 
 
-// ── CLOUD GAMING (CloudMoon, embedded) ──
+// ── CLOUD GAMING (CloudMoon, bypass portal re-skinned to N3ptune) ──
 // CloudMoon is a cloud-STREAMING service: AAA games stream from web.cloudmoonapp.com
-// through its own portal + login.
-let _cloudLoaded = false, _cloudLoading = false, _cloudWired = false;
+// through its own portal + login. A live stream can't be a plain srcdoc game, so we embed
+// CloudMoon's self-contained portal build in an iframe, re-theme it to N3ptune, and apply
+// the ad/unlimited bypass swaps below. This is the ONLY cloud mode: CloudMoon's real site
+// is never embedded, because the bypass only lands in this portal build.
+// Pinned to a dated build: bump CLOUDMOON_PORTAL when CloudMoon rotates the SVG/portal filename.
+const CLOUDMOON_PORTAL = 'portal-260909.html';
+const CLOUDMOON_BASE = 'https://cdn.jsdelivr.net/gh/CloudMoonApp/web@main/';
+let _cloudLoaded = false, _cloudLoading = false, _cloudPortalHtml = null, _cloudWired = false;
 
-// -- Real-site mode (the only mode) ---------------------------------------
-// The jsDelivr portal build is a stripped, ad-free distribution and CloudMoon caps it at
-// ~30 min/day. Their REAL site carries the free-time machinery and serves its own ads,
-// which is what funds the unlimited tier. Verified 2026-11-05: none of these four send
-// X-Frame-Options or a CSP frame-ancestors, none of their 40 app chunks frame-bust, and
-// framed cross-origin the app fully boots (289 requests, API on api.prod.cloudmoonapp.com)
-// WITH its ads loading (config.playwire.com, cdn.intergient.com, pagead2.googlesyndication.com).
-// All four are the same SvelteKit app behind the same four API hosts; web/pc are
-// server-rendered, viewoncloud/geometry.today ship the client-rendered shell.
-// This mode needs NO jsDelivr at all, so it survives a full jsDelivr block.
-// ORDER MATTERS, and not for speed. CloudMoon's app computes
-//   q = !location.host.includes("cloudmoonapp.com")
-// and switches its free-time + ad machinery OFF when that is true, so ONLY a
-// *.cloudmoonapp.com host serves ads and therefore only those give the unlimited tier.
-// Measured 2026-11-20 framed from another origin: web and pc -> 109 requests with ~30 ad
-// requests; viewoncloud.com -> 27 requests and ZERO ads, with its API reachable, so it is
-// not an API problem. geometry.today behaves the same.
-//
-// So the cloudmoonapp.com family goes first (all four serve the full server-rendered app
-// and all carry ads; apex and www verified live), and the other domains are a last resort
-// that keeps Cloud gaming WORKING but capped. A filter blocking only the `web` subdomain
-// is fully survivable; one blocking the whole cloudmoonapp.com domain costs the unlimited
-// tier no matter what we do, because the ads it is paid for cannot load anywhere else.
-const CM_SITES = [
-  'web.cloudmoonapp.com', 'pc.cloudmoonapp.com', 'cloudmoonapp.com', 'www.cloudmoonapp.com',
-  'viewoncloud.com', 'www.viewoncloud.com', 'geometry.today', 'www.geometry.today',
-];
-// Only these serve ads, so only these deliver the unlimited tier.
-const CM_AD_HOST = /(^|\.)cloudmoonapp\.com$/i;
-let _cloudSiteHost = null;    // the CM_SITES entry that answered
-
-
-// Reachability probe. A no-cors fetch resolves opaque when the host answers and rejects
-// when it is blocked or unresolvable, which is all we need since a cross-origin response
-// is unreadable anyway. A filter that serves its own block page looks reachable, so this
-// is best effort, not a guarantee.
-function _cloudProbe(host, ms){
-  return new Promise(res => {
-    let done = false;
-    const finish = v => { if (!done){ done = true; res(v); } };
-    const t = setTimeout(() => finish(false), ms || 6000);
-    fetch('https://' + host + '/?n3=' + Date.now(), { mode: 'no-cors', cache: 'no-store' })
-      .then(() => { clearTimeout(t); finish(true); })
-      .catch(() => { clearTimeout(t); finish(false); });
-  });
-}
-async function _cloudPickSite(){
-  for (const h of CM_SITES){ if (await _cloudProbe(h)) return h; }
-  return null;
-}
-
-// Controls overlaid on either iframe. In site mode the frame is cross-origin, so we cannot
-// know when a stream starts and Back is simply always available.
-//
-// We deliberately do NOT try to hide ads while staying in site mode. The frame is
-// cross-origin so we cannot inject into it (the iframe `csp` attribute needs the embedded
-// origin to opt in via Allow-CSP-From, and `sandbox` breaks the app), and even if we could,
-// CloudMoon's own AdBlock detection is what gates the unlimited tier, so suppressing the
-// ads would take the cap back anyway. Keep both halves of this honest.
+// Controls overlaid on the portal iframe. The portal runs same-origin (srcdoc), so we can
+// tell when a stream actually starts; Back stays hidden until play begins.
 function _cloudControls(){
   const base = 'z-index:60;align-items:center;gap:6px;height:38px;padding:0 15px;'
     + 'background:rgba(7,17,32,.92);border:1px solid rgba(96,165,250,.3);color:#e8f4ff;'
     + 'font:600 13px Fredoka,sans-serif;border-radius:10px;cursor:pointer;backdrop-filter:blur(8px)';
-  return '<button id="cloud-back" onclick="_cloudBack()" style="display:inline-flex;position:absolute;top:12px;left:12px;' + base + '">&#8592; Back to games</button>';
+  return '<button id="cloud-back" onclick="_cloudBack()" style="display:none;position:absolute;top:12px;left:12px;' + base + '">&#8592; Back to games</button>';
 }
 let _cloudSid = null;   // last launched CloudMoon sid, for "Play again" after a session end
 let _cloudPlayStart = 0;   // ms timestamp of the last launch, so _cloudEnded can report the length
 
 // Back out of a running stream to the catalog. The player document.write's itself into
-// the cloud iframe and then navigates cross-origin to the stream host, so the player's
-// own "return" can't bring us back - but the PARENT still owns the iframe, so re-setting
-// its src at the site root always works, error or not.
+// the cloud iframe and then navigates inside it, so the player's own "return" can't bring
+// us back - but the PARENT still owns the iframe, so re-setting its srcdoc to the (cached,
+// re-skinned) portal always works, error or not.
 function _cloudBack(){
   const f = document.getElementById('cloudFrame');
   if (!f) return;
-  // Cross-origin: we cannot reach inside, but we own the element, so re-pointing src at
-  // the site root returns to the catalog however broken the current page is.
-  f.src = 'https://' + (_cloudSiteHost || CM_SITES[0]) + '/?n3=' + Date.now();
+  if (_cloudPortalHtml) f.srcdoc = _cloudPortalHtml;
+  const b = document.getElementById('cloud-back'); if (b) b.style.display = 'none';
 }
 // Dismiss the session-end notice without leaving the catalog.
 function _cloudNoticeHide(){
@@ -5946,7 +5894,7 @@ function _cloudReplay(){
   _cloudNoticeHide(); _cloudBack();
 }
 // CloudMoon's free tier hands out a fixed amount of play time per account: its own API
-// reports it as time_left (shown in the embedded site header) and its streaming server ends the
+// reports it as time_left (shown in the portal header) and its streaming server ends the
 // session by pushing a socket "kickout" / "no_time". That cap is enforced server side, so
 // nothing here can raise it. What IS ours is the landing. Every session-end dialog in the
 // player does location.href = "./main.svg", which in our embed resolves against the
@@ -6013,6 +5961,252 @@ function _cloudWire(){
   });
 }
 
+function _cloudReskin(html, H){
+  H = H || _cdnHost;                                   // the jsDelivr mirror that actually served the portal
+  // Route EVERY jsDelivr request through the mirror - the portal's own <script>/<link>
+  // tags (lucide, …), the player's (Vue/socket.io/… in skin() below), not just the
+  // initial portal fetch. A fetch/XHR shim (JSD_SHIM) covers anything built at runtime.
+  html = html.replace(/https?:\/\/[a-z0-9.-]*\.jsdelivr\.net/gi, 'https://' + H);
+  const JSD_SHIM = 'var H=' + JSON.stringify(H) + ';'
+    + 'function fx(u){try{return String(u).replace(/https?:\\/\\/[a-z0-9.-]*\\.jsdelivr\\.net/gi,"https://"+H);}catch(e){return u;}}'
+    + 'var of=window.fetch;if(of)window.fetch=function(i,o){try{if(typeof i==="string")i=fx(i);else if(i&&i.url)i=new Request(fx(i.url),i);}catch(e){}return of.call(this,i,o);};'
+    + 'var xo=XMLHttpRequest.prototype.open;XMLHttpRequest.prototype.open=function(m,u){try{u=fx(u);}catch(e){}return xo.apply(this,[m,u].concat([].slice.call(arguments,2)));};';
+  // "Sign Up" helper: CloudMoon logs in with email+password only (no usable Google
+  // sign-in in an embed - see the Cloud Gaming notes). Shown only when logged out, it
+  // explains the account path that works: sign in with Google on CloudMoon's own site,
+  // set a password there, then log in here. Built entirely in a head script (NOT via a
+  // </body> inject - the portal's obfuscated JS contains a "</body>" string literal, so
+  // string-replacing </body> lands content inside that script, not the live DOM) and
+  // (re)attached by an observer so the portal's re-renders can't drop it.
+  const SIGNUP_HEAD = `<script>(function(){
+var MH="<div style='max-width:470px;width:100%;max-height:90vh;overflow:auto;background:#071120;border:1px solid rgba(96,165,250,.18);border-radius:18px;padding:26px 24px;color:#e8f4ff;box-shadow:0 24px 60px rgba(0,0,0,.55)'><div style='display:flex;align-items:center;gap:10px;margin-bottom:10px'><svg width='24' height='24' viewBox='0 0 24 24' fill='#2563eb'><path d='M19.35 10.04A7.49 7.49 0 0012 4C9.11 4 6.6 5.64 5.35 8.04A5.994 5.994 0 000 14c0 3.31 2.69 6 6 6h13c2.76 0 5-2.24 5-5 0-2.64-2.05-4.78-4.65-4.96z'/></svg><h2 style='font-size:20px;font-weight:700;margin:0;letter-spacing:-.01em'>Create an account</h2></div><p style='color:#6b9ab8;font-size:13.5px;line-height:1.55;margin:0 0 16px'>You log in here with an email and password. The quickest way to get set up is to sign in with Google on CloudMoon's own site once, add a password to your account, then come back and log in. It only takes a minute.</p><div style='background:#0a1828;border:1px solid rgba(96,165,250,.12);border-radius:12px;padding:12px 14px;margin-bottom:16px'><div style='font-size:11.5px;font-weight:700;text-transform:uppercase;letter-spacing:.09em;color:#60a5fa;margin-bottom:8px'>What you need</div><ul style='margin:0;padding-left:18px;font-size:13.5px;line-height:1.7'><li>A personal device, not a school or work one</li><li>A personal Google account</li></ul></div><p style='font-size:13.5px;line-height:1.5;margin:0 0 10px;color:#e8f4ff'>On a personal device, go to <b style='color:#60a5fa'>viewoncloud.com</b> or <b style='color:#60a5fa'>web.cloudmoonapp.com</b>, then:</p><ol style='margin:0 0 22px;padding-left:20px;font-size:13.5px;line-height:1.8'><li>Click the <b>Sign in</b> button, then sign in with Google.</li><li>After you have signed in to Google, click your avatar in the top right, then click <b>Set up password</b> and make a password.</li><li>Come back here and sign in with that email and password.</li></ol><button id='n3su-close' style='width:100%;height:44px;background:#2563eb;color:#fff;border:none;border-radius:12px;font:700 14px Fredoka,sans-serif;cursor:pointer'>Got it</button></div>";
+function buildModal(){var ov=document.getElementById("n3su-ov");if(ov)return ov;ov=document.createElement("div");ov.id="n3su-ov";ov.style.cssText="position:fixed;inset:0;z-index:2147483000;background:rgba(5,13,26,.82);display:none;align-items:center;justify-content:center;padding:20px;font-family:Fredoka,sans-serif";ov.innerHTML=MH;ov.addEventListener("click",function(e){if(e.target===ov)ov.style.display="none";});(document.body||document.documentElement).appendChild(ov);var c=ov.querySelector("#n3su-close");if(c)c.onclick=function(){ov.style.display="none";};return ov;}
+function openM(){buildModal().style.display="flex";}
+function ensure(){
+  if(!document.body)return;
+  var li=false;try{li=!!localStorage.getItem("cm_auth_token");}catch(e){}
+  var btn=document.getElementById("n3su-btn"),btn2=document.getElementById("n3su-btn2");
+  if(li){if(btn)btn.remove();if(btn2)btn2.remove();var ov=document.getElementById("n3su-ov");if(ov)ov.style.display="none";return;}
+  if(!document.getElementById("n3su-ov"))buildModal();
+  // nav Sign Up button
+  var d=document.getElementById("user-area-desktop"),m=document.getElementById("user-area-mobile");
+  var area=(d&&d.offsetParent!==null)?d:((m&&m.offsetParent!==null)?m:(d||m||null));
+  if(btn){if(area&&btn.parentNode!==area)area.insertBefore(btn,area.firstChild);}
+  else{
+    btn=document.createElement("button");btn.id="n3su-btn";btn.textContent="Sign Up";
+    btn.style.cssText="display:inline-flex;align-items:center;height:40px;padding:0 20px;margin-right:8px;background:transparent;border:1.5px solid #2563eb;color:#60a5fa;font:700 11px Fredoka,sans-serif;text-transform:uppercase;letter-spacing:.1em;border-radius:12px;cursor:pointer;white-space:nowrap";
+    btn.onmouseover=function(){btn.style.background="rgba(37,99,235,.12)";};btn.onmouseout=function(){btn.style.background="transparent";};
+    btn.onclick=openM;
+    if(area)area.insertBefore(btn,area.firstChild);
+    else{btn.style.position="fixed";btn.style.top="15px";btn.style.right="120px";btn.style.zIndex="2147482000";document.body.appendChild(btn);}
+  }
+  // Sign Up button inside CloudMoon's own login modal (so it's reachable from there too)
+  var lsb=document.getElementById("login-submit-btn");
+  if(lsb&&!document.getElementById("n3su-btn2")){
+    btn2=document.createElement("button");btn2.id="n3su-btn2";btn2.type="button";btn2.textContent="New here? Sign Up";
+    btn2.style.cssText="display:block;width:100%;margin-top:10px;height:42px;background:transparent;border:1.5px solid #2563eb;color:#60a5fa;font:700 13px Fredoka,sans-serif;border-radius:12px;cursor:pointer";
+    btn2.onclick=function(e){if(e&&e.preventDefault)e.preventDefault();openM();};
+    lsb.parentNode.insertBefore(btn2,lsb.nextSibling);
+  }
+}
+var booted=false;function boot(){if(booted)return;booted=true;ensure();try{new MutationObserver(ensure).observe(document.documentElement,{childList:true,subtree:true});}catch(e){}setInterval(ensure,1500);}
+var iv=setInterval(function(){if(document.body){clearInterval(iv);boot();}},80);if(document.body)boot();
+})();<\/script>`;
+  // CloudMoon's own app does NOT gate play on time_left when the account is in an
+  // unlimited locale and is not on a proxy. Its real check is
+  //     (!isUnlimitLocale || useProxy) && time_left_sec <= 0   ->  block
+  // and in exactly that state its navbar drops the countdown and shows "Unlimited time".
+  // THIS portal build has neither half: it always prints the raw time_left string
+  // ("0H 30M"), and it blocks on a literal `this.timeLeft === "0h 0m"` - which only fails
+  // to fire today because CloudMoon returns the string uppercase. Port their rule, so the
+  // header means something and an unlimited account can never be falsely blocked by a
+  // casing change. The raw value still goes to the console on every poll.
+  const UNLIMIT_HEAD = `<script>(function(){
+function apply(A,seed){
+  // Show the REAL remaining time. An earlier version printed "Unlimited" here, which was
+  // wrong: CloudMoon still caps this build, so the header lied about the account state.
+  // Keep only the half that is defensible - make the portal's literal
+  //   this.timeLeft === "0h 0m"  ->  alert("No time left.")
+  // unable to fire for an account CloudMoon's own app never time-gates. The value is
+  // passed through untouched unless it would trip that exact comparison, in which case a
+  // trailing space goes on: visually identical, and the === can no longer match.
+  // Seed from what /phone/list just returned, and keep whatever the portal already had,
+  // so a read before the first poll can't fall into the "!this.timeLeft" half of the block.
+  var raw=seed||A.timeLeft||"";
+  try{
+    Object.defineProperty(A,"timeLeft",{configurable:true,
+      get:function(){
+        var v=String(raw==null?"":raw);
+        if(!v) return "--:-- ";                                        // truthy, renders the same
+        // NB: no regex escapes here. This string is a backtick template in N3ptune, and a
+        // template collapses an unrecognised escape, so /\s+/g would ship as /s+/g.
+        return (v.toLowerCase().split(" ").join("")==="0h0m") ? v+" " : v;
+      },
+      set:function(v){raw=(v==null?"":v);try{console.log("[N3ptune] CloudMoon time_left =",v);}catch(e){}}});
+  }catch(e){return;}
+  try{A.renderUserArea&&A.renderUserArea();}catch(e){}
+  try{console.log("[N3ptune] Unlimited locale: the “No time left” block is defused; the header still shows the real time.");}catch(e){}
+}
+function boot(){
+  var A=window.App;
+  if(!A||typeof A.customFetch!=="function"){setTimeout(boot,200);return;}
+  var t=null;try{t=localStorage.getItem("cm_auth_token");}catch(e){}
+  if(!t){setTimeout(boot,1500);return;}
+  A.customFetch("/phone/list").then(function(r){
+    var d=(r&&r.data&&r.data.list&&r.data.list[0])||null;
+    if(!d){setTimeout(boot,5000);return;}
+    try{console.log("[N3ptune] CloudMoon account: unlimited_locale="+d.is_unlimit_locale
+      +" proxy="+d.use_proxy+" time_left="+d.time_left+" sec="+d.time_left_sec);}catch(e){}
+    if(d.is_unlimit_locale&&!d.use_proxy)apply(A,d.time_left);
+  }).catch(function(){setTimeout(boot,5000);});
+}
+boot();
+})();<\/script>`;
+  // CloudMoon's handlePlay does alert("Fail: "+resp.message) when its /phone/connect
+  // launch API rejects a stream, and that message comes back BLANK - so a user who
+  // can't get a server just sees a cryptic "Fail:" with nothing after it (NOT a CDN /
+  // mirror problem; /phone/connect is CloudMoon's own API, never jsDelivr). We can't
+  // make CloudMoon allocate a device, but we can turn the blank alert into a real
+  // explanation. Wraps window.alert in a head script (runs before handlePlay). No em dashes.
+  const ALERT_FIX = '<script>(function(){'
+    + 'var _al=window.alert;'
+    + 'window.alert=function(m){try{var s=String(m==null?"":m);'
+    +   'try{console.warn("[N3ptune] CloudMoon alert (original):",s);}catch(e){}'
+    +   'if(/^Fail:\\s*(undefined)?\\s*$/i.test(s)){return _al("Couldn\\u2019t start the stream right now. CloudMoon\\u2019s game servers may be busy, or your session needs a refresh. Make sure you are signed in and still have play time left, then try again in a moment.");}'
+    +   'if(/^Fail:\\s*/i.test(s)){return _al("Couldn\\u2019t start the stream: "+s.replace(/^Fail:\\s*/i,"")+". CloudMoon\\u2019s servers may be busy, so try again in a moment.");}'
+    + '}catch(e){}return _al.apply(this,arguments);};'
+    + '})();<\/script>';
+  html = html.replace('<head>', '<head><script>(function(){' + JSD_SHIM + '})();<\/script>' + ALERT_FIX + UNLIMIT_HEAD + SIGNUP_HEAD);
+  // Brand → N3ptune
+  html = html.replace('<title>CloudMoon</title>', '<title>N3ptune Cloud</title>');
+  html = html.replace(/<img src="https:\/\/cloudmoonapp\.com\/favicon\.ico"[^>]*>/,
+    '<svg class="w-8 h-8" viewBox="0 0 24 24" fill="#2563eb"><path d="M19.35 10.04A7.49 7.49 0 0012 4C9.11 4 6.6 5.64 5.35 8.04A5.994 5.994 0 000 14c0 3.31 2.69 6 6 6h13c2.76 0 5-2.24 5-5 0-2.64-2.05-4.78-4.65-4.96z"/></svg>');
+  html = html.replace(/>Cloud<span class="text-\[#8b5cf6\]">Moon<\/span>/,
+    '>N3<span class="text-[#2563eb]">ptune</span>');
+  // Colours → N3ptune palette (covers the <style> block AND the inline styles its JS builds)
+  html = html.split('#8b5cf6').join('#2563eb');
+  html = html.split('139, 92, 246').join('37, 99, 235');
+  html = html.split('#1e2831').join('#050d1a');
+  html = html.split('#2d3748').join('#0a1828');
+  // UNLIMITED TIME. CloudMoon's free tier is "Unlimited time, with ads"; its web app
+  // sends ad_unblock = !adBlockDetected on /phone/connect, and when that is false the
+  // server drops the account to a reduced allowance ("Unlimited time is not available
+  // because AdBlock is enabled", "Your free time is reduced because AdBlock is enabled"
+  // in their own i18n). THIS jsDelivr portal build hardcodes 'ad_unblock':![] (false) in
+  // both connect calls, so our embed was permanently treated as ad-blocked: that, not a
+  // server policy, is the ~30 minute cap users hit here while their normal CloudMoon runs
+  // unlimited. Send what a browser with no adblocker sends. Plaintext in the portal (not
+  // in the obfuscator string array), so a literal swap reaches it; logged if CloudMoon
+  // changes the shape, since the cap would quietly come back.
+  const adHits = html.split("'ad_unblock':![]").length - 1;
+  if (adHits) html = html.split("'ad_unblock':![]").join("'ad_unblock':!![]");
+  else console.warn('[N3ptune] Cloud gaming: ad_unblock flag not found in this CloudMoon build; play time may be capped');
+
+  // Fix CloudMoon's own search-placeholder typo.
+  html = html.split('Discovery your next game').join('Discover your next game');
+  // Match N3ptune's Fredoka font + grid backdrop, AND override the purples that the
+  // portal's obfuscated JS injects at runtime (encoded in its string array, so they
+  // can't be reached by the raw string swaps above - only by CSS). Tailwind Play CDN
+  // emits these utilities WITHOUT !important, so !important here always wins.
+  const inject = '\n<link rel="preconnect" href="https://fonts.googleapis.com">'
+    + '<link href="https://fonts.googleapis.com/css2?family=Fredoka:wght@400;500;600;700&display=swap" rel="stylesheet">'
+    + '<style>:root{--bg-main:#050d1a!important;--primary:#2563eb!important}'
+    + 'html,body,.portal-body,.login-input,button,input,select{font-family:\'Fredoka\',sans-serif!important}'
+    + 'body,.portal-body{background:#050d1a!important;'
+    + 'background-image:linear-gradient(rgba(37,99,235,.04) 1px,transparent 1px),linear-gradient(90deg,rgba(37,99,235,.04) 1px,transparent 1px)!important;'
+    + 'background-size:44px 44px!important}'
+    // Purple → N3ptune blue, for the runtime-injected DOM (Sign-In buttons, cards, badges)
+    + '[class*="bg-[#8b5cf6]"]{background-color:#2563eb!important}'
+    + '[class*="bg-[#7c3aed]"]:hover{background-color:#1d4ed8!important}'
+    + '[class*="text-[#8b5cf6]"]{color:#60a5fa!important}'
+    + '[class*="border-[#8b5cf6]"]{border-color:#2563eb!important}'
+    + '[class*="bg-[#1e2831]"]{background-color:#050d1a!important}'
+    + '[class*="shadow-purple"]{--tw-shadow-color:rgba(37,99,235,.3)!important}'
+    + '[class*="bg-purple-"],[class*="bg-violet-"]{background-color:#2563eb!important}'
+    + '[class*="text-purple-"],[class*="text-violet-"]{color:#60a5fa!important}'
+    + '[class*="border-purple-"],[class*="border-violet-"]{border-color:#2563eb!important}'
+    + '[class*="ring-purple-"],[class*="ring-violet-"]{--tw-ring-color:#2563eb!important}'
+    // Slate surfaces → N3ptune panel tone
+    + '[class*="bg-gray-800"]{background-color:rgba(10,24,40,.72)!important}'
+    + '.category-btn.active{background-color:#2563eb!important}'
+    + '.login-input:focus{border-color:#2563eb!important}</style>\n';
+  html = html.replace('</head>', inject + '</head>');
+
+  // Make "Play" actually launch. CloudMoon's launchGameAction(sid) writes
+  // cm_launch_data to localStorage then does location.assign('./play-260909.svg')
+  // - a RELATIVE same-origin navigation. In our srcdoc embed the base is
+  // about:srcdoc, so that path resolves to nothing → "It may have been moved,
+  // edited, or deleted." The player reads its session from localStorage, so it
+  // must run in OUR origin. We wrap App.launchGameAction (App is a global, used
+  // by the portal's own onclick handlers) to keep the same localStorage write but
+  // load the player HTML straight into this same iframe via document.write (same
+  // origin → cm_launch_data is readable), exactly as play-260909.svg would, minus
+  // the origin change. The player's assets are absolute jsDelivr; only two images
+  // are relative, so we give the player doc a <base> on the CDN.
+
+  // Every session-end dialog in the player finishes with location.href = "./main.svg",
+  // which is relative, so in our embed it resolves against the injected jsDelivr <base>
+  // and drops the user on CloudMoon's own unskinned launcher. CloudMoon ends a session
+  // when the account's time_left runs out (its server pushes "kickout"/"no_time", which
+  // is also what the ~30 minute free cap is), when the data channel closes, after an
+  // idle period, or when a join fails. Intercept at the dialog: sweetalert2's fire() is
+  // wrapped so those three titles never open and never reach their navigation callback,
+  // and the parent is told instead (_cloudEnded). Matched on title, so a miss just falls
+  // back to the old behaviour. Every other dialog (quality toast, key layout, safety
+  // notice) passes straight through.
+  const SESSION_END_BODY = `(function(){
+var dead={then:function(){return dead},catch:function(){return dead},finally:function(){return dead}};
+function post(kind,text){try{parent.postMessage({__n3cloud:"ended",kind:kind,text:text,sid:localStorage.getItem("n3_cm_sid")||null},"*");}catch(e){}}
+function wrap(o){
+  if(!o||o.__n3w||typeof o.fire!=="function")return;
+  var f=o.fire;
+  o.fire=function(op){
+    try{
+      var t=String((op&&op.title)||""),x=String((op&&op.text)||"");
+      if(/Session Ended|Session Expired|Unable to Join/i.test(t)){post(/free game time/i.test(x)?"no_time":"ended",x);return dead;}
+    }catch(e){}
+    return f.apply(o,arguments);
+  };
+  o.__n3w=1;
+}
+var n=0,iv=setInterval(function(){wrap(window.Swal);wrap(window.swal);wrap(window.sweetAlert);if(++n>600||(window.Swal&&window.Swal.__n3w))clearInterval(iv);},50);
+})();`;
+  const playerUrl = cdnUrl(CLOUDMOON_BASE + CLOUDMOON_PORTAL.replace('portal-', 'play-')) + '?t=' + Date.now();
+  const playerBase = cdnUrl(CLOUDMOON_BASE);
+  const playFix = '\n<script>(function(){'
+    + 'var PU=' + JSON.stringify(playerUrl) + ',PB=' + JSON.stringify(playerBase) + ',H=' + JSON.stringify(H) + ',SI=' + JSON.stringify(JSD_SHIM) + ',SEB=' + JSON.stringify(SESSION_END_BODY) + ';'
+    + 'function skin(h){'
+    +   'h=h.replace(/https?:\\/\\/[a-z0-9.-]*\\.jsdelivr\\.net/gi,"https://"+H);'
+    +   'h=h.replace("<title>CloudMoon - Play</title>","<title>N3ptune \\u2014 Play</title>");'
+    +   'h=h.split("#8b5cf6").join("#2563eb").split("#7c3aed").join("#1d4ed8").split("139, 92, 246").join("37, 99, 235");'
+    +   'var CM=[["7B6CC4","2563eb"],["5c6ac4","2563eb"],["6a78d1","2563eb"],["5a67a4","1d4ed8"],["47537a","1e3a8a"],["818cf8","60a5fa"],["8fa0ff","60a5fa"],["9fb0ff","93c5fd"],["40dbfa","60a5fa"],["232830","071120"],["3f4c57","0a1828"],["42505b","0a1828"],["4b5563","0a1828"],["3f4f5b","0a1828"],["495864","0a1828"],["5a6c78","0f2744"],["6d8391","0f2744"],["6b7d8b","0f2744"],["828b9e","6b9ab8"],["a1a1aa","6b9ab8"]];'
+    +   'for(var ci=0;ci<CM.length;ci++)h=h.replace(new RegExp("#"+CM[ci][0],"gi"),"#"+CM[ci][1]);'
+    +   'h=h.split("./run-site/images/favicon.png").join("data:image/svg+xml,%3Csvg xmlns=%27http://www.w3.org/2000/svg%27 viewBox=%270 0 24 24%27 fill=%27%2360a5fa%27%3E%3Cpath d=%27M19.35 10.04A7.49 7.49 0 0012 4C9.11 4 6.6 5.64 5.35 8.04A5.994 5.994 0 000 14c0 3.31 2.69 6 6 6h13c2.76 0 5-2.24 5-5 0-2.64-2.05-4.78-4.65-4.96z%27/%3E%3C/svg%3E");'
+    +   'var SH="<scr"+"ipt>(function(){"+SI+"})();</scr"+"ipt>";'
+    +   'var SE="<scr"+"ipt>"+SEB+"</scr"+"ipt>";'
+    +   'return h.replace("<head>","<head>"+SH+SE+\'<base href="\'+PB+\'">\');'
+    + '}'
+    + 'function play(sid){'
+    +   'try{localStorage.setItem("n3_cm_sid",sid||"");}catch(e){}'
+    +   'try{parent.postMessage({__n3cloud:"play",sid:sid||null},"*");}catch(e){}'
+    +   'fetch(PU,{cache:"no-store"}).then(function(r){return r.text();}).then(function(h){'
+    +     'document.open();document.write(skin(h));document.close();'
+    +   '}).catch(function(){document.documentElement.innerHTML="<body style=\\"margin:0;background:#050d1a;color:#e8f4ff;font:16px Fredoka,sans-serif;display:grid;place-items:center;height:100vh\\">Could not start the stream. Please try again.</body>";});'
+    + '}'
+    + 'function go(sid){try{localStorage.setItem("cm_launch_data",JSON.stringify({sid:sid,quality:"SD",timestamp:Date.now()}));}catch(e){}play(sid);}'
+    + 'window.__n3play=go;'
+    // "Play again" after a session end: the parent re-mounts this portal with the sid
+    // parked in localStorage (same origin), so replay it instead of waiting for a click.
+    + 'try{var rs=localStorage.getItem("n3_cm_resume");if(rs){localStorage.removeItem("n3_cm_resume");setTimeout(function(){go(rs);},60);}}catch(e){}'
+    + 'function hook(){'
+    +   'if(window.App&&typeof window.App.launchGameAction==="function"){window.App.launchGameAction=go;}'
+    +   'else{setTimeout(hook,120);}'
+    + '}hook();'
+    + '})();<\/script>\n';
+  html = html.replace('</body>', playFix + '</body>');
+  return html;
+}
+
 async function loadCloud(){
   if (_cloudLoaded || _cloudLoading) return;
   _cloudLoading = true;
@@ -6026,27 +6220,37 @@ async function loadCloud(){
   };
   setState('Starting cloud gaming…', false);
   try {
-    // Only the real sites work. The re-skinned portal was removed: CloudMoon caps it at
-    // ~30 min/day, and it is not the unlimited tier.
-    const host = await _cloudPickSite();
-    if (host){
-      _cloudSiteHost = host;
-      wrap.innerHTML = '<iframe id="cloudFrame" allow="autoplay; fullscreen; gamepad; clipboard-write; encrypted-media; microphone; camera" allowfullscreen></iframe>'
-        + _cloudControls();
-      document.getElementById('cloudFrame').src = 'https://' + host + '/';
-      _cloudLoaded = true; _cloudLoading = false;
-      if (CM_AD_HOST.test(host)){
-        console.log('[N3ptune] Cloud gaming: embedded CloudMoon’s real site (' + host + '). '
-          + 'Their ads run here, which is what pays for the unlimited tier.');
-      } else {
-        console.warn('[N3ptune] Cloud gaming: cloudmoonapp.com was unreachable, so this is '
-          + host + '. CloudMoon disables its ads off that domain, so the unlimited tier '
-          + 'is NOT active here and play stays capped. The site itself works normally.');
+    await resolveCdn();
+    // Don't trust a single mirror - the resolved one may be unreachable on this
+    // network (that's why cloud gaming "only worked on fastly"). Try each in turn.
+    const mirrors = [_cdnHost, ...CDN_MIRRORS_ALL.filter(m => m !== _cdnHost)];
+    let raw = null, usedHost = null, lastErr = null;
+    // Fetch from a throwaway iframe's NATIVE fetch. The main window's fetch is patched
+    // by the CDN-mirror code to rewrite every jsDelivr host back to _cdnHost, which
+    // would force every attempt onto the one (maybe unreachable) mirror and defeat the
+    // fallback - that's why cloud gaming "only worked on fastly" for some networks.
+    let _nfFrame = null, F = (typeof _origFetch === 'function') ? _origFetch : window.fetch;
+    try { _nfFrame = document.createElement('iframe'); _nfFrame.style.display = 'none'; document.body.appendChild(_nfFrame); F = _nfFrame.contentWindow.fetch.bind(_nfFrame.contentWindow); } catch(e){}
+    try {
+      for (const host of mirrors) {
+        try {
+          const url = 'https://' + host + '/gh/CloudMoonApp/web@main/' + CLOUDMOON_PORTAL + '?t=' + Date.now();
+          const res = await F(url, { cache: 'no-store' });
+          if (!res.ok) { lastErr = new Error('HTTP ' + res.status + ' @ ' + host); continue; }
+          const t = await res.text();
+          if (!/CloudMoon|portal-body/i.test(t)) { lastErr = new Error('bad content @ ' + host); continue; }
+          raw = t; usedHost = host; break;
+        } catch (err) { lastErr = err; }
       }
-      return;
-    }
-    console.warn('[N3ptune] Cloud gaming: no CloudMoon front-end reachable.');
-    setState('Couldn’t reach cloud gaming. Check your connection and try again.', true);
+    } finally { if (_nfFrame) { try { _nfFrame.remove(); } catch(e){} } }
+    if (!raw) throw (lastErr || new Error('all mirrors failed'));
+    _cloudPortalHtml = _cloudReskin(raw, usedHost);
+    wrap.innerHTML = '<iframe id="cloudFrame" allow="autoplay; fullscreen; gamepad; clipboard-write; encrypted-media; microphone; camera" allowfullscreen></iframe>'
+      + _cloudControls();
+    document.getElementById('cloudFrame').srcdoc = _cloudPortalHtml;
+    _cloudWire();
+    _cloudLoaded = true;
+    console.log('[N3ptune] Cloud gaming (CloudMoon) portal embedded from ' + usedHost);
   } catch (e) {
     console.warn('[N3ptune] Cloud gaming failed to load', e);
     setState('Couldn’t reach cloud gaming. Check your connection and try again.', true);
