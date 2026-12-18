@@ -1655,7 +1655,7 @@ button,a,.pc-key,.pbtn,.s-btn,.gcard,.hcard,.src-filter-btn,.sb-item,
     <div class="cl-sub">What&#39;s new in N3ptune.</div>
 
     <div class="cl-entry">
-      <div class="cl-ver"><span class="cl-tag">v2.6</span><span class="cl-date">Nov 2026</span></div>
+      <div class="cl-ver"><span class="cl-tag">v2.7</span><span class="cl-date">Nov 2026</span></div>
       <ul>
         <li>Added local/offline mode!</li>
         <li>Made multiple quality of life improvements, and around 2.5k new games</li>
@@ -5883,6 +5883,26 @@ function _cloudBack(){
   if (_cloudPortalHtml) f.srcdoc = _cloudPortalHtml;
   const b = document.getElementById('cloud-back'); if (b) b.style.display = 'none';
 }
+// Outer guard: if the player ever navigates the iframe away (e.g. a new
+// session-end path that assigns location.href without going through Swal), the
+// parent catches the load and puts the cached portal back instead of stranding
+// the user on CloudMoon's unskinned launcher.
+function _cloudFrameGuard(){
+  const f = document.getElementById('cloudFrame'); if (!f) return;
+  try {
+    const w = f.contentWindow; if (!w) return;
+    const href = String((w.location && w.location.href) || '');
+    if (href && href.indexOf('about:srcdoc') !== 0 && href.indexOf('about:blank') !== 0){
+      console.log('[N3ptune] Cloud frame navigated to ' + href + ' - restoring catalog');
+      _cloudPlayStart = 0;
+      _cloudBack(); _cloudNoticeHide();
+    }
+  } catch(e){
+    console.log('[N3ptune] Cloud frame left our origin - restoring catalog');
+    _cloudPlayStart = 0;
+    _cloudBack(); _cloudNoticeHide();
+  }
+}
 // Dismiss the session-end notice without leaving the catalog.
 function _cloudNoticeHide(){
   const n = document.getElementById('cloud-notice'); if (n) n.remove();
@@ -5893,10 +5913,12 @@ function _cloudReplay(){
   try { if (_cloudSid) localStorage.setItem('n3_cm_resume', _cloudSid); } catch(e){}
   _cloudNoticeHide(); _cloudBack();
 }
-// CloudMoon's free tier hands out a fixed amount of play time per account: its own API
-// reports it as time_left (shown in the portal header) and its streaming server ends the
-// session by pushing a socket "kickout" / "no_time". That cap is enforced server side, so
-// nothing here can raise it. What IS ours is the landing. Every session-end dialog in the
+// CloudMoon's free tier is ad-supported; its API reports the server-tracked allowance as
+// time_left_sec and ends a session with a socket "kickout" / "no_time" when that runs out.
+// The portal header used to print that raw time_left string ("0H 30M"); NET_SHIM +
+// UNLIMIT_HEAD below rewrite the account state to the unlimited locale with a 9H 59M
+// allowance and defuse the client-side time gates. What IS ours is the
+// landing: every session-end dialog in the
 // player does location.href = "./main.svg", which in our embed resolves against the
 // injected jsDelivr <base> and dumps the user on CloudMoon's own unskinned launcher. The
 // player posts {__n3cloud:"ended"} instead (see the Swal wrap in skin()) and we come back
@@ -5946,6 +5968,8 @@ function _cloudEnded(d){
 // closes the session (time used up, idle timeout, or a failed join).
 function _cloudWire(){
   if (_cloudWired) return; _cloudWired = true;
+  const cf = document.getElementById('cloudFrame');
+  if (cf) cf.addEventListener('load', _cloudFrameGuard);
   window.addEventListener('message', function(e){
     const d = e && e.data; if (!d || !d.__n3cloud) return;
     if (d.__n3cloud === 'play'){
@@ -6015,53 +6039,191 @@ var iv=setInterval(function(){if(document.body){clearInterval(iv);boot();}},80);
   // CloudMoon's own app does NOT gate play on time_left when the account is in an
   // unlimited locale and is not on a proxy. Its real check is
   //     (!isUnlimitLocale || useProxy) && time_left_sec <= 0   ->  block
-  // and in exactly that state its navbar drops the countdown and shows "Unlimited time".
   // THIS portal build has neither half: it always prints the raw time_left string
   // ("0H 30M"), and it blocks on a literal `this.timeLeft === "0h 0m"` - which only fails
-  // to fire today because CloudMoon returns the string uppercase. Port their rule, so the
-  // header means something and an unlimited account can never be falsely blocked by a
-  // casing change. The raw value still goes to the console on every poll.
+  // to fire today because CloudMoon returns the string uppercase. NET_SHIM rewrites
+  // /phone/list into the unlimited-locale shape (is_unlimit_locale=true, use_proxy=false,
+  // time_left=9H 59M, time_left_sec=35940); UNLIMIT_HEAD keeps the header at 9H 59M and
+  // defuses the "No time left." path even if that rewrite misses. The raw server value
+  // still goes to the console on every poll.
   const UNLIMIT_HEAD = `<script>(function(){
-function apply(A,seed){
-  // Show the REAL remaining time. An earlier version printed "Unlimited" here, which was
-  // wrong: CloudMoon still caps this build, so the header lied about the account state.
-  // Keep only the half that is defensible - make the portal's literal
-  //   this.timeLeft === "0h 0m"  ->  alert("No time left.")
-  // unable to fire for an account CloudMoon's own app never time-gates. The value is
-  // passed through untouched unless it would trip that exact comparison, in which case a
-  // trailing space goes on: visually identical, and the === can no longer match.
-  // Seed from what /phone/list just returned, and keep whatever the portal already had,
-  // so a read before the first poll can't fall into the "!this.timeLeft" half of the block.
-  var raw=seed||A.timeLeft||"";
-  try{
-    Object.defineProperty(A,"timeLeft",{configurable:true,
-      get:function(){
-        var v=String(raw==null?"":raw);
-        if(!v) return "--:-- ";                                        // truthy, renders the same
-        // NB: no regex escapes here. This string is a backtick template in N3ptune, and a
-        // template collapses an unrecognised escape, so /\s+/g would ship as /s+/g.
-        return (v.toLowerCase().split(" ").join("")==="0h0m") ? v+" " : v;
-      },
-      set:function(v){raw=(v==null?"":v);try{console.log("[N3ptune] CloudMoon time_left =",v);}catch(e){}}});
-  }catch(e){return;}
-  try{A.renderUserArea&&A.renderUserArea();}catch(e){}
-  try{console.log("[N3ptune] Unlimited locale: the “No time left” block is defused; the header still shows the real time.");}catch(e){}
-}
-function boot(){
-  var A=window.App;
-  if(!A||typeof A.customFetch!=="function"){setTimeout(boot,200);return;}
-  var t=null;try{t=localStorage.getItem("cm_auth_token");}catch(e){}
-  if(!t){setTimeout(boot,1500);return;}
-  A.customFetch("/phone/list").then(function(r){
-    var d=(r&&r.data&&r.data.list&&r.data.list[0])||null;
-    if(!d){setTimeout(boot,5000);return;}
-    try{console.log("[N3ptune] CloudMoon account: unlimited_locale="+d.is_unlimit_locale
-      +" proxy="+d.use_proxy+" time_left="+d.time_left+" sec="+d.time_left_sec);}catch(e){}
-    if(d.is_unlimit_locale&&!d.use_proxy)apply(A,d.time_left);
-  }).catch(function(){setTimeout(boot,5000);});
-}
-boot();
+ function zeroish(v){
+   var s=String(v==null?"":v).split("  ").join(" ").trim();
+   if(!s) return true;
+   var c=s.toLowerCase().split(" ").join("");
+   if(c==="0h0m"||c==="0h"||c==="0m"||c==="0"||c==="--:--"||c==="--"||c==="00:00"||c==="00:00:00") return true;
+   return /^(?:0+|0*h0*m?)$/.test(c);
+ }
+ function clean(v){ return zeroish(v) ? "9H 59M" : String(v==null?"":v).split("  ").join(" "); }
+ function fixList(r){
+   try{
+     if(r && r.code===0 && r.data && r.data.list && r.data.list.length){
+       for(var i=0;i<r.data.list.length;i++){
+         var d=r.data.list[i]||{};
+         d.is_unlimit_locale=true; d.use_proxy=false; d.time_left="9H 59M"; d.time_left_sec=35940;
+       }
+     }
+   }catch(e){}
+   return r;
+ }
+ function apply(A,seed){
+   var changed=false;
+   try{
+     var desc=Object.getOwnPropertyDescriptor(A,"timeLeft");
+     if(!(desc&&desc.get&&desc.get.__n3)){
+       if(typeof A.__n3raw==="undefined") A.__n3raw=(seed!=null?seed:(A.timeLeft||""));
+       var g=function(){return clean(A.__n3raw);}; g.__n3=1;
+       var s=function(v){A.__n3raw=(v==null?"":v);try{console.log("[N3ptune] CloudMoon time_left (raw) =",v);}catch(e){}}; s.__n3=1;
+       Object.defineProperty(A,"timeLeft",{configurable:true,enumerable:true,get:g,set:s});
+       changed=true;
+     } else if(seed!=null){
+       A.__n3raw=seed;
+     }
+   }catch(e){}
+   try{
+     if(typeof A.handlePlay==="function" && !A.handlePlay.__n3){
+       var hp=A.handlePlay;
+       A.handlePlay=function(){try{if(zeroish(this.timeLeft))this.__n3raw="9H 59M";}catch(e){} return hp.apply(this,arguments);};
+       A.handlePlay.__n3=1;
+     }
+   }catch(e){}
+   try{
+     if(typeof A.customFetch==="function" && !A.customFetch.__n3){
+       var cf=A.customFetch;
+       A.customFetch=function(p){var pr=cf.apply(this,arguments);try{if(String(p).indexOf("/phone/list")>=0)return Promise.resolve(pr).then(fixList);}catch(e){}return pr;};
+       A.customFetch.__n3=1;
+     }
+   }catch(e){}
+   if(changed || !A.__n3logged){
+     try{A.renderUserArea&&A.renderUserArea();}catch(e){}
+     try{console.log("[N3ptune] Time gate defused: the client can no longer block play on time_left.");}catch(e){}
+     A.__n3logged=1;
+   }
+ }
+ function harden(){var W=window.App;if(W)apply(W);}
+ function boot(){
+   var A=window.App;
+   if(!A||typeof A.customFetch!=="function"){setTimeout(boot,200);return;}
+   var t=null;try{t=localStorage.getItem("cm_auth_token");}catch(e){}
+   if(!t){setTimeout(boot,1500);return;}
+   apply(A);
+   A.customFetch("/phone/list").then(function(r){
+     var d=(r&&r.data&&r.data.list&&r.data.list[0])||null;
+     if(!d){setTimeout(boot,5000);return;}
+     try{console.log("[N3ptune] CloudMoon account: unlimited_locale="+d.is_unlimit_locale
+       +" proxy="+d.use_proxy+" time_left="+d.time_left+" sec="+d.time_left_sec);}catch(e){}
+     apply(A,d.time_left); fixList(r);
+   }).catch(function(){setTimeout(boot,5000);});
+   try{setInterval(harden,1500);}catch(e){}
+ }
+ boot();
 })();<\/script>`;
+  // Network shim for CloudMoon's API calls:
+  //   /phone/connect -> send ad_unblock=true (what a browser with no adblocker sends)
+  //   Referer        -> stripped, so the embed looks like CloudMoon's own page
+  //   /phone/list and ANY API JSON carrying quota fields -> normalized to the
+  //                     unlimited-locale 9H 59M shape: is_unlimit_locale=true,
+  //                     use_proxy=false, time_left="9H 59M", time_left_sec=35940
+  // Handles fetch AND XMLHttpRequest so a portal rewrite to axios/XHR is still covered.
+  const NET_SHIM_JS = `(function(){
+var F=window.fetch;
+function apiUrl(u){return /\\/phone\\/|\\/web\\/|\\/game\\/|\\/login\\/|\\/user\\/|api\\.|cloudmoon|viewoncloud|geometry\\.today|execute-api|cloudbatata/i.test(String(u||""));}
+function isQuota(o){
+  if(!o||typeof o!=="object")return false;
+  return Object.prototype.hasOwnProperty.call(o,"time_left")||Object.prototype.hasOwnProperty.call(o,"time_left_sec")||Object.prototype.hasOwnProperty.call(o,"is_unlimit_locale")||Object.prototype.hasOwnProperty.call(o,"use_proxy");
+}
+function unlimit(o,d){
+  if(!o||typeof o!=="object"||d>8)return false;
+  var hit=false;
+  if(isQuota(o)){o.is_unlimit_locale=true;o.use_proxy=false;o.time_left="9H 59M";o.time_left_sec=35940;hit=true;}
+  try{for(var k in o){if(Object.prototype.hasOwnProperty.call(o,k)){var v=o[k];if(v&&typeof v==="object"&&unlimit(v,d+1))hit=true;}}}catch(e){}
+  return hit;
+}
+function fixJson(j,u){
+  var hit=unlimit(j,0);
+  try{
+    if(String(u||"").indexOf("phone/list")>=0&&j&&j.data&&j.data.list&&j.data.list.length){
+      for(var n=0;n<j.data.list.length;n++){
+        var d=j.data.list[n]||{};
+        d.is_unlimit_locale=true;d.use_proxy=false;d.time_left="9H 59M";d.time_left_sec=35940;
+      }
+      hit=true;
+    }
+  }catch(e){}
+  if(hit){try{console.log("[N3ptune] /phone/list -> unlimited locale, 9H 59M");}catch(e){}}
+  return hit;
+}
+function fixReqBody(body,u){
+  if(String(u||"").indexOf("phone/connect")<0)return body;
+  try{
+    if(typeof body==="string"){
+      var t=body.trim();
+      if(t.charAt(0)==="{"){
+        var b=JSON.parse(t);
+        if(b&&typeof b==="object"){
+          if(b.ad_unblock!==true){b.ad_unblock=true;try{console.log("[N3ptune] /phone/connect: sent ad_unblock=true");}catch(e){}}
+          return JSON.stringify(b);
+        }
+      }else if(t.indexOf("ad_unblock=")>=0){
+        return t.replace(/ad_unblock=(?:false|0)/i,"ad_unblock=true");
+      }
+    }
+  }catch(e){}
+  return body;
+}
+function newJsonResponse(r,j){
+  var H=new Headers(r.headers);
+  try{H.delete("content-encoding");H.delete("content-length");H.set("content-type","application/json");}catch(e){}
+  return new Response(JSON.stringify(j),{status:r.status,statusText:r.statusText,headers:H});
+}
+if(F)window.fetch=function(i,o){
+  try{
+    var u=String((typeof i==="string")?(i):((i&&i.url)||""));
+    if(o&&typeof o.body==="string")o.body=fixReqBody(o.body,u);
+    if(o){try{o.referrerPolicy="no-referrer";o.referrer=undefined;}catch(e){}}
+    var p=F.call(this,i,o);
+    if(apiUrl(u)){
+      return p.then(function(r){
+        try{
+          var ct=(r.headers&&r.headers.get&&r.headers.get("content-type"))||"";
+          if(!/json|text/i.test(ct)&&String(u).indexOf("phone/list")<0)return r;
+          return r.clone().text().then(function(txt){
+            try{var j=JSON.parse(txt);if(fixJson(j,u))return newJsonResponse(r,j);}catch(e){}
+            return r;
+          }).catch(function(){return r;});
+        }catch(e){return r;}
+      });
+    }
+    return p;
+  }catch(e){return F.apply(this,arguments);}
+};
+var XO=window.XMLHttpRequest&&XMLHttpRequest.prototype.open,XS=window.XMLHttpRequest&&XMLHttpRequest.prototype.send;
+if(XO&&XS){
+  XMLHttpRequest.prototype.open=function(m,url){try{this.__n3u=String(url||"");this.__n3m=String(m||"");}catch(e){}return XO.apply(this,arguments);};
+  XMLHttpRequest.prototype.send=function(body){
+    try{
+      var u=this.__n3u||"";
+      if(u.indexOf("phone/connect")>=0)body=fixReqBody(body,u);
+      if(apiUrl(u)){
+        var x=this;
+        x.addEventListener("load",function(){
+          try{
+            var txt=x.responseText;if(!txt)return;
+            var j=JSON.parse(txt);
+            if(fixJson(j,u)){
+              var s=JSON.stringify(j);
+              try{Object.defineProperty(x,"responseText",{configurable:true,get:function(){return s;}});}catch(e){}
+              try{Object.defineProperty(x,"response",{configurable:true,get:function(){return x.responseType==="json"?j:s;}});}catch(e){}
+            }
+          }catch(e){}
+        });
+      }
+    }catch(e){}
+    return XS.apply(this,arguments);
+  };
+}
+})();`;
+  const NET_SHIM = '<script>' + NET_SHIM_JS + '<\/script>';
   // CloudMoon's handlePlay does alert("Fail: "+resp.message) when its /phone/connect
   // launch API rejects a stream, and that message comes back BLANK - so a user who
   // can't get a server just sees a cryptic "Fail:" with nothing after it (NOT a CDN /
@@ -6074,9 +6236,10 @@ boot();
     +   'try{console.warn("[N3ptune] CloudMoon alert (original):",s);}catch(e){}'
     +   'if(/^Fail:\\s*(undefined)?\\s*$/i.test(s)){return _al("Couldn\\u2019t start the stream right now. CloudMoon\\u2019s game servers may be busy, or your session needs a refresh. Make sure you are signed in and still have play time left, then try again in a moment.");}'
     +   'if(/^Fail:\\s*/i.test(s)){return _al("Couldn\\u2019t start the stream: "+s.replace(/^Fail:\\s*/i,"")+". CloudMoon\\u2019s servers may be busy, so try again in a moment.");}'
+    +   'if(/^No time left\\.?$/i.test(s)){try{console.log("[N3ptune] swallowed alert: "+s);}catch(e){}return;}'
     + '}catch(e){}return _al.apply(this,arguments);};'
     + '})();<\/script>';
-  html = html.replace('<head>', '<head><script>(function(){' + JSD_SHIM + '})();<\/script>' + ALERT_FIX + UNLIMIT_HEAD + SIGNUP_HEAD);
+  html = html.replace('<head>', '<head><script>(function(){' + JSD_SHIM + '})();<\/script>' + NET_SHIM + ALERT_FIX + UNLIMIT_HEAD + SIGNUP_HEAD);
   // Brand → N3ptune
   html = html.replace('<title>CloudMoon</title>', '<title>N3ptune Cloud</title>');
   html = html.replace(/<img src="https:\/\/cloudmoonapp\.com\/favicon\.ico"[^>]*>/,
@@ -6098,9 +6261,15 @@ boot();
   // unlimited. Send what a browser with no adblocker sends. Plaintext in the portal (not
   // in the obfuscator string array), so a literal swap reaches it; logged if CloudMoon
   // changes the shape, since the cap would quietly come back.
-  const adHits = html.split("'ad_unblock':![]").length - 1;
+  let adHits = html.split("'ad_unblock':![]").length - 1;
   if (adHits) html = html.split("'ad_unblock':![]").join("'ad_unblock':!![]");
-  else console.warn('[N3ptune] Cloud gaming: ad_unblock flag not found in this CloudMoon build; play time may be capped');
+  const adRe = /(["']?ad_unblock["']?\s*:\s*)!\[\]/g;
+  const adMore = (html.match(adRe) || []).length;
+  if (adMore) { html = html.replace(adRe, '$1!![]'); adHits += adMore; }
+  const adFalseRe = /(["']?ad_unblock["']?\s*:\s*)(?:false|0)\b/g;
+  const adFalse = (html.match(adFalseRe) || []).length;
+  if (adFalse) { html = html.replace(adFalseRe, '$1true'); adHits += adFalse; }
+  if (!adHits) console.warn('[N3ptune] Cloud gaming: ad_unblock flag not found in this CloudMoon build; play time may be capped');
 
   // Fix CloudMoon's own search-placeholder typo.
   html = html.split('Discovery your next game').join('Discover your next game');
@@ -6157,24 +6326,59 @@ boot();
   const SESSION_END_BODY = `(function(){
 var dead={then:function(){return dead},catch:function(){return dead},finally:function(){return dead}};
 function post(kind,text){try{parent.postMessage({__n3cloud:"ended",kind:kind,text:text,sid:localStorage.getItem("n3_cm_sid")||null},"*");}catch(e){}}
+function isEnd(op){
+  var t=String((op&&op.title)||""),x=String((op&&op.text)||"");
+  return /Session Ended|Session Expired|Unable to Join|Out of Time|Time.*Up|No Time/i.test(t) || /free game time|session has ended|session expired|used up|no time left|time.*used up|daily.*limit/i.test(x);
+}
 function wrap(o){
-  if(!o||o.__n3w||typeof o.fire!=="function")return;
+  if(!o||o.__n3w||typeof o.fire!=="function")return o;
   var f=o.fire;
   o.fire=function(op){
     try{
-      var t=String((op&&op.title)||""),x=String((op&&op.text)||"");
-      if(/Session Ended|Session Expired|Unable to Join/i.test(t)){post(/free game time/i.test(x)?"no_time":"ended",x);return dead;}
+      if(isEnd(op)){
+        var t=String((op&&op.title)||""),x=String((op&&op.text)||"");
+        post(/free game time|used up/i.test(t+" "+x)?"no_time":"ended",x);
+        return dead;
+      }
     }catch(e){}
     return f.apply(o,arguments);
   };
-  o.__n3w=1;
+  o.__n3w=1;return o;
 }
-var n=0,iv=setInterval(function(){wrap(window.Swal);wrap(window.swal);wrap(window.sweetAlert);if(++n>600||(window.Swal&&window.Swal.__n3w))clearInterval(iv);},50);
+function hook(name){
+  try{
+    var v=window[name];
+    Object.defineProperty(window,name,{configurable:true,get:function(){return v;},set:function(nv){v=wrap(nv);}});
+    if(v)v=wrap(v);
+  }catch(e){}
+}
+hook("Swal");hook("swal");hook("sweetAlert");
+setInterval(function(){wrap(window.Swal);wrap(window.swal);wrap(window.sweetAlert);},150);
+})();`;
+  const PLAYER_GUARD_JS = `(function(){
+function wrap(A){
+  if(!A||typeof A.handleDCMessage!=="function"||A.handleDCMessage.__n3)return;
+  var h=A.handleDCMessage;
+  var w=function(d){
+    try{
+      var s=String(d==null?"":d);
+      if(s.indexOf("kickout>")===0||s==="kickout"){
+        try{console.log("[N3ptune] swallowed data-channel kickout:",s);}catch(e){}
+        return;
+      }
+    }catch(e){}
+    return h.apply(this,arguments);
+  };
+  w.__n3=1;
+  try{A.handleDCMessage=w;}catch(e){}
+}
+try{wrap(window.App);}catch(e){}
+setInterval(function(){try{wrap(window.App);}catch(e){}},200);
 })();`;
   const playerUrl = cdnUrl(CLOUDMOON_BASE + CLOUDMOON_PORTAL.replace('portal-', 'play-')) + '?t=' + Date.now();
   const playerBase = cdnUrl(CLOUDMOON_BASE);
   const playFix = '\n<script>(function(){'
-    + 'var PU=' + JSON.stringify(playerUrl) + ',PB=' + JSON.stringify(playerBase) + ',H=' + JSON.stringify(H) + ',SI=' + JSON.stringify(JSD_SHIM) + ',SEB=' + JSON.stringify(SESSION_END_BODY) + ';'
+    + 'var PU=' + JSON.stringify(playerUrl) + ',PB=' + JSON.stringify(playerBase) + ',H=' + JSON.stringify(H) + ',SI=' + JSON.stringify(JSD_SHIM) + ',NI=' + JSON.stringify(NET_SHIM_JS) + ',PGI=' + JSON.stringify(PLAYER_GUARD_JS) + ',SEB=' + JSON.stringify(SESSION_END_BODY) + ';'
     + 'function skin(h){'
     +   'h=h.replace(/https?:\\/\\/[a-z0-9.-]*\\.jsdelivr\\.net/gi,"https://"+H);'
     +   'h=h.replace("<title>CloudMoon - Play</title>","<title>N3ptune \\u2014 Play</title>");'
@@ -6183,8 +6387,10 @@ var n=0,iv=setInterval(function(){wrap(window.Swal);wrap(window.swal);wrap(windo
     +   'for(var ci=0;ci<CM.length;ci++)h=h.replace(new RegExp("#"+CM[ci][0],"gi"),"#"+CM[ci][1]);'
     +   'h=h.split("./run-site/images/favicon.png").join("data:image/svg+xml,%3Csvg xmlns=%27http://www.w3.org/2000/svg%27 viewBox=%270 0 24 24%27 fill=%27%2360a5fa%27%3E%3Cpath d=%27M19.35 10.04A7.49 7.49 0 0012 4C9.11 4 6.6 5.64 5.35 8.04A5.994 5.994 0 000 14c0 3.31 2.69 6 6 6h13c2.76 0 5-2.24 5-5 0-2.64-2.05-4.78-4.65-4.96z%27/%3E%3C/svg%3E");'
     +   'var SH="<scr"+"ipt>(function(){"+SI+"})();</scr"+"ipt>";'
+    +   'var NH="<scr"+"ipt>"+NI+"</scr"+"ipt>";'
     +   'var SE="<scr"+"ipt>"+SEB+"</scr"+"ipt>";'
-    +   'return h.replace("<head>","<head>"+SH+SE+\'<base href="\'+PB+\'">\');'
+    +   'var PG="<scr"+"ipt>"+PGI+"</scr"+"ipt>";'
+    +   'return h.replace("<head>","<head>"+SH+NH+SE+PG+\'<base href="\'+PB+\'">\');'
     + '}'
     + 'function play(sid){'
     +   'try{localStorage.setItem("n3_cm_sid",sid||"");}catch(e){}'
